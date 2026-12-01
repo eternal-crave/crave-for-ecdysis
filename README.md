@@ -1,149 +1,57 @@
 # Crave for Ecdysis
 
-A Unity skin collection and customization system built with the MVP (Model-View-Presenter) architectural pattern. This project allows users to browse, unlock, and select skins organized in collections.
-
-## Overview
-
-"Crave for Ecdysis" is a skin management system where users can:
-- Browse through multiple skin collections organized in pages
-- View skin details and previews
-- Unlock random skins from the current collection
-- Select and apply skins
-- Persist skin states and selections across sessions
+A skin catalog screen in Unity. Skins are grouped into collections, one page per collection. A button unlocks a random locked skin on the current page, and the unlocks and the selected skin are saved between sessions.
 
 ## Architecture
 
-The project follows the **MVP (Model-View-Presenter)** pattern for clean separation of concerns:
+The screen sits on a small MVP core in [`Assets/Scripts/Core/MVP/`](Assets/Scripts/Core/MVP): a model and a view that share one data type, and a generic presenter that connects them.
 
-- **Model**: Handles data logic, persistence, and business rules (`MainViewModel`)
-- **View**: Manages UI presentation and user interactions (`MainView`)
-- **Presenter**: Coordinates between Model and View (`MainViewPresenter`)
-
-### Core Components
-
-- **MVP Framework** (`Assets/Scripts/Core/MVP/`): Reusable MVP interfaces and base presenter class
-- **Save System** (`Assets/Scripts/Core/SaveSystem.cs`): JSON-based persistence using Newtonsoft.Json
-- **Skin Data** (`Assets/Scripts/SkinData/`): Data models and ScriptableObject definitions
-- **Views** (`Assets/Scripts/Views/`): UI implementations following MVP pattern
-- **Components** (`Assets/Scripts/Components/`): Reusable UI controllers
-
-## Features
-
-- 📚 **Multi-Collection Catalog**: Browse skins organized in collections with pagination
-- 🔓 **Unlock System**: Randomly unlock locked skins from the current collection
-- ✅ **Selection System**: Select and highlight skins with visual feedback
-- 💾 **Data Persistence**: Save and load skin states (locked/unlocked, selected) using JSON
-- 🎨 **ScriptableObject-Based**: Configure skins and collections via Unity's ScriptableObject system
-- 🔄 **Dependency Injection**: Proper dependency management for serialized data
-
-## Project Structure
-
-```
-Assets/
-├── Scripts/
-│   ├── Core/
-│   │   ├── MVP/              # MVP pattern interfaces and base classes
-│   │   │   ├── IModel.cs
-│   │   │   ├── IView.cs
-│   │   │   ├── IData.cs
-│   │   │   └── Presenter.cs
-│   │   └── SaveSystem.cs     # JSON save/load system
-│   ├── SkinData/             # Skin data models and ScriptableObjects
-│   │   ├── Skin.cs
-│   │   ├── SkinSO.cs
-│   │   ├── SkinCollection.cs
-│   │   └── SkinCollectionSO.cs
-│   ├── Views/
-│   │   └── MainView/         # Main view MVP implementation
-│   │       ├── MainView.cs
-│   │       ├── MainViewModel.cs
-│   │       ├── MainViewPresenter.cs
-│   │       └── MainViewData.cs
-│   ├── Components/           # UI controllers
-│   │   ├── CatalogController.cs    # Pagination system
-│   │   ├── SkinViewController.cs   # Skin grid management
-│   │   └── SkinOverview.cs         # Skin preview/details
-│   └── EntryPoint.cs         # Application entry point
-├── Resources/
-│   └── SkinData/             # Skin ScriptableObject assets
-│       └── Collections/      # Skin collection assets
-└── Scenes/
-    └── Main.unity            # Main scene
+```mermaid
+flowchart TB
+  EP[EntryPoint] -->|creates| PR[MainViewPresenter]
+  PR -.->|wires| MD
+  PR -.->|wires| VW
+  SO[("SkinCollectionSO, SkinSO<br/>assets in Resources")] -->|LoadAll| MD
+  SS[SaveSystem] <-->|SkinData.json| MD
+  MD["MainViewModel<br/>IModel#lt;MainViewData#gt;"] -->|"OnDataChanged → UpdateView"| VW["MainView<br/>IView#lt;MainViewData#gt;"]
+  VW -->|"OnViewClose → SaveData"| MD
+  VW --> SVC[SkinViewController]
+  SVC --> CC["CatalogController<br/>pages"]
+  SVC --> SE["SkinElement × n"]
+  SVC -->|OnSkinSelect| OV[SkinOverview]
 ```
 
-## Setup
+## Design decisions
 
-### Prerequisites
+- **One generic presenter does the wiring.** [`Presenter<TModel, TView, TData>`](Assets/Scripts/Core/MVP/Presenter.cs) requires the model and the view to work on the same `IData` type and connects them in its constructor: `model.OnDataChanged` goes to `view.UpdateView`, and `view.OnViewClose` goes to `model.SaveData`. [`MainViewPresenter`](Assets/Scripts/Views/MainView/MainViewPresenter.cs) only calls `Model.Initialize()`.
+  *Why:* a new screen is a model, a view and a data class. The wiring is written once, and a model and a view that disagree on the data type don't compile.
 
-- Unity 6.0.2 or other compatible version
+- **Content in ScriptableObjects, progress in JSON.** Skins ([`SkinSO`](Assets/Scripts/SkinData/SkinSO.cs)) and collections ([`SkinCollectionSO`](Assets/Scripts/SkinData/SkinCollectionSO.cs)) are assets that hold the sprite and the default lock state. The save file holds only what the player changes: whether each skin is unlocked and which one is selected. The sprite and the name are `[JsonIgnore]` in [`Skin`](Assets/Scripts/SkinData/Skin.cs), and after loading, `SetDependencies` in [`MainViewData`](Assets/Scripts/Views/MainView/MainViewData.cs) re-attaches each saved skin to its asset.
+  *Why:* Unity assets can't be written to JSON, and changing the art never touches a save. The cost: saved skins are matched to assets by position, so reordering, adding or removing skins doesn't work with an existing save.
 
-### Installation
+- **The save helper doesn't know what it saves.** [`SaveSystem.Load<T>`](Assets/Scripts/Core/SaveSystem.cs) takes two hooks: one that builds fresh data on the first run and one that runs after deserializing. [`MainViewModel`](Assets/Scripts/Views/MainView/MainViewModel.cs) passes "build from the assets" and "re-link to the assets".
+  *Why:* the helper works for any data type, and the skin-specific rules stay in the model.
 
-1. Open the project with Unity 6.0.2 or later
+- **Save once, when the view closes.** Clicks change the in-memory `Skin` objects that the model and the view share. [`MainView`](Assets/Scripts/Views/MainView/MainView.cs) raises `OnViewClose` from `OnDisable`, and the presenter routes it to `SaveData`.
+  *Why:* one file write per session instead of one per click.
 
-2. Open the main scene:
-   - Navigate to `Assets/Scenes/Main.unity`
+- **Pages are a linked list.** [`SkinViewController`](Assets/Scripts/Components/SkinViewController.cs) builds one page per collection and remembers which skins on each page are still locked, so "unlock random" only picks from the current page and hides itself when that page has nothing left. [`CatalogController`](Assets/Scripts/Components/CatalogController.cs) keeps the pages in a `LinkedList<RectTransform>`, moves with `Next` and `Previous`, and swaps the `ScrollRect` content.
+  *Why:* next and previous are the only moves the catalog needs, and the ends of the list are just `null` nodes.
 
-3. Play :D
+## How it was made
 
-## Usage
+Written by hand, without AI, in May 2023. The 2025 commits only upgrade the project to Unity 6 and update this README; the game code is unchanged since 2023.
 
-### Creating Skin Data
+## Getting started
 
-1. **Create a Skin ScriptableObject**:
-   - Right-click in Project window → `Create → Data → SkinData`
-   - Configure the skin's image sprite and default state (locked/unlocked)
+1. Open the project in Unity 6000.2.6f2.
+2. Open `Assets/Scenes/Main.unity` and press Play.
 
-2. **Create a Skin Collection**:
-   - Right-click in Project window → `Create → Data → SkinDataCollection`
-   - Add multiple `SkinSO` references to the collection
-   - Save the collection in `Assets/Resources/SkinData/Collections/`
+The save file is `SkinData.json` in `Application.persistentDataPath`. Delete it to start over, and also after changing a collection, because saved skins are matched to assets by position.
 
-3. **Load Collections**:
-   - The system automatically loads all `SkinCollectionSO` assets from `Resources/SkinData/Collections/`
-   - Collections are loaded in alphabetical order
+### Adding skins
 
-### Runtime Behavior
+1. Create a skin with **Create > Data > SkinData**, then set its sprite and whether it starts unlocked.
+2. Create a collection with **Create > Data > SkinDataCollection**, add skins to it and save it in `Assets/Resources/SkinData/Collections/`. Each collection becomes one page.
 
-- **Pagination**: Use Next/Previous buttons to navigate between collections
-- **Unlock Random Skin**: Click the unlock button to randomly unlock a locked skin from the current collection
-- **Select Skin**: Click on any unlocked skin to select it and view details
-- **Auto-Save**: Skin states are automatically saved when the view closes
-
-### Save Data Location
-
-Save data is stored in:
-- **Windows**: `%USERPROFILE%\AppData\LocalLow\<CompanyName>\<ProductName>\SkinData.json`
-- **macOS**: `~/Library/Application Support/<CompanyName>/<ProductName>/SkinData.json`
-- **Linux**: `~/.config/unity3d/<CompanyName>/<ProductName>/SkinData.json`
-
-## Technical Details
-
-### Data Flow
-
-1. **Initialization**: `EntryPoint` creates `MainViewPresenter` which initializes `MainViewModel`
-2. **Data Loading**: `MainViewModel` loads skin collections from Resources and attempts to load saved data
-3. **View Update**: Model notifies View via `OnDataChanged` event
-4. **User Interaction**: View components handle user input and update the data model
-5. **Persistence**: Data is saved to JSON when the view closes
-
-### Key Design Patterns
-
-- **MVP Pattern**: Separation of data logic, presentation, and coordination
-- **Observer Pattern**: Event-driven communication between components
-- **Dependency Injection**: ScriptableObject dependencies injected after deserialization
-- **Factory Pattern**: (TODO: mentioned in `SkinViewController.PopulateElements`)
-
-## Dependencies
-
-- **Newtonsoft.Json**: For JSON serialization/deserialization
-- **Unity TextMeshPro**: For text rendering (included in project)
-
-## Development Notes
-
-- The project follows best practices with proper separation of concerns
-- Code is organized into logical namespaces
-- Components are designed to be reusable and extensible
-- TODO: Factory pattern implementation for element creation (see `SkinViewController.cs`)
-
-
+Built with uGUI, TextMeshPro and Newtonsoft Json.
